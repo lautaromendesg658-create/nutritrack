@@ -345,7 +345,7 @@
 <script>
 /* ================= ESTADO ================= */
 const LS='prestacontrol-v1';
-const APP_VER=96; // mantener a la par del número de caché en sw.js
+const APP_VER=97; // mantener a la par del número de caché en sw.js
 const DEF_REC={
   hoy:'Hola {nombre}! Te recordamos que HOY vence tu cuota {cuota} de {monto}, a abonar antes de las {hora} hs al alias {alias}. ¡Gracias! — {negocio}',
   manana:'Hola {nombre}! Te recordamos que mañana ({fecha}) vence tu cuota {cuota} de {monto}. Podés abonar al alias {alias}. ¡Gracias! — {negocio}',
@@ -1134,7 +1134,7 @@ aplicarTema();
 setInterval(()=>{if(VIEW==='inicio'||VIEW==='prestamos')render();},60000); // refresca moras
 
 /* ================= NAVEGACIÓN ================= */
-let VIEW='inicio', DETAIL=null, calRef=new Date(), calSel=todayStr(), calGestor='todos', iniGestor='todos', loanFilter='activos', cliQ='', cliGestor='todos', repartoOpen=new Set(), vencOpen=new Set(), cuotaOpen=new Set(), cierreSel=new Set(), modoCierre=false, vencSort='atraso';
+let VIEW='inicio', DETAIL=null, calRef=new Date(), calSel=todayStr(), calGestor='todos', iniGestor='todos', presGestor='todos', loanFilter='activos', cliQ='', cliGestor='todos', repartoOpen=new Set(), vencOpen=new Set(), cuotaOpen=new Set(), cierreSel=new Set(), modoCierre=false, vencSort='atraso';
 $$('.tabs button').forEach(b=>b.onclick=()=>{VIEW=b.dataset.v;DETAIL=null;render();});
 $('#fab').onclick=()=>{if(VIEW==='clientes')formCliente();else if(VIEW==='prestamos')formPrestamo();};
 $('#hd-tema').onclick=()=>cambiarTema(temaActual()==='claro'?'oscuro':'claro');
@@ -2000,7 +2000,11 @@ function rowLoan(l,sel){
   </div>`;
 }
 function vPrestamos(){
-  let ls=[...vLoans()].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
+  // filtro por socio (solo el dueño): Todos / Míos / cada socio, independiente del de otras pantallas
+  const socios=S.settings.socios||[];
+  if(esSocio()||!socios.length)presGestor='todos';
+  else if(presGestor!=='todos'&&presGestor!=='mios'&&!socios.some(s=>s.id===presGestor))presGestor='todos';
+  let ls=[...vLoans()].filter(l=>pasaGestor(l,presGestor)).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
   if(loanFilter==='activos')ls=ls.filter(l=>l.status==='activo');
   else if(loanFilter==='atrasados')ls=ls.filter(l=>l.status==='activo'&&loanTieneVencidas(l));
   else if(loanFilter==='pagados')ls=ls.filter(l=>l.status!=='activo');
@@ -2020,10 +2024,12 @@ function vPrestamos(){
         </div></div>`
     :(activosVista.length?`<button class="btn sec mini" id="cie-modo" style="margin:0 0 10px">🏁 Cerrar préstamos como están…</button>`:''));
   return `
+  ${chipsGestor('pg',presGestor)}
   <div class="chips">
     ${[['activos','Activos'],['atrasados','Atrasados'],['pagados','Finalizados'],['todos','Todos']].map(([k,t])=>
       `<button class="${loanFilter===k?'on':''}" data-lf="${k}">${t}</button>`).join('')}
   </div>
+  ${avisoGestor(presGestor)}
   ${barraCierre}
   ${ls.length?`<div class="resume balgrid">
     <div><div class="bn" style="color:var(--gold)">${fmt$(sumPrestado)}</div><div class="bl">plata prestada</div></div>
@@ -4555,6 +4561,7 @@ function bindView(){
   $$('[data-cg]').forEach(b=>b.onclick=()=>{cliGestor=b.dataset.cg;render();});
   $$('[data-calg]').forEach(b=>b.onclick=()=>{calGestor=b.dataset.calg;render();});
   $$('[data-ig]').forEach(b=>b.onclick=()=>{iniGestor=b.dataset.ig;render();});
+  $$('[data-pg]').forEach(b=>b.onclick=()=>{presGestor=b.dataset.pg;render();});
   $$('[data-vg]').forEach(b=>b.onclick=()=>{const k=b.dataset.vg;
     vencOpen.has(k)?vencOpen.delete(k):vencOpen.add(k);render();});
   $$('[data-cal]').forEach(b=>b.onclick=()=>{calRef=new Date(calRef.getFullYear(),calRef.getMonth()+ +b.dataset.cal,1);render();});
