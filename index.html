@@ -345,7 +345,7 @@
 <script>
 /* ================= ESTADO ================= */
 const LS='prestacontrol-v1';
-const APP_VER=97; // mantener a la par del número de caché en sw.js
+const APP_VER=98; // mantener a la par del número de caché en sw.js
 const DEF_REC={
   hoy:'Hola {nombre}! Te recordamos que HOY vence tu cuota {cuota} de {monto}, a abonar antes de las {hora} hs al alias {alias}. ¡Gracias! — {negocio}',
   manana:'Hola {nombre}! Te recordamos que mañana ({fecha}) vence tu cuota {cuota} de {monto}. Podés abonar al alias {alias}. ¡Gracias! — {negocio}',
@@ -393,7 +393,71 @@ function persist(){
     // si no entra, lo primero que se recorta es la papelera: nunca puede impedir
     // que se guarden los clientes y préstamos de verdad (lo borrado sigue en la nube)
     try{S.trash=(S.trash||[]).slice(0,15);guardar();return;}catch(e2){}
-    if((e+'').includes('uota'))alert('Atención: el almacenamiento local está lleno. Cerrá y volvé a abrir la app para liberar espacio; si persiste, avisale a tu desarrollador.');}}
+    if((e+'').includes('uota'))alert('Atención: el almacenamiento local está lleno. Cerrá y volvé a abrir la app para liberar espacio; si persiste, avisale a tu desarrollador.');}
+  planillaProgramar(); // copia las cuotas a la planilla de Google (si está configurada)
+}
+
+/* ----- PLANILLA DE COBROS (Google Sheets) -----
+   Cada vez que se guarda algo, copia las cuotas pendientes de los préstamos activos a una
+   planilla de Google del dueño (a través de un Apps Script, ver la carpeta planilla/), para
+   el aviso diario de cobros. Solo copia: no toca Firebase ni los datos de la app.
+   La dirección del script queda guardada en ESTE dispositivo (no viaja a la nube).
+   Si la copia falla, no pasa nada: el guardado ya se hizo y se reintenta en el próximo. */
+let PLA={timer:null,enviando:false,pendiente:false,estado:null};
+function planillaUrl(){try{return (localStorage.getItem(LS+'-planilla')||'').trim();}catch(e){return '';}}
+function planillaEstado(){
+  if(PLA.estado)return PLA.estado;
+  try{return JSON.parse(localStorage.getItem(LS+'-planilla-estado')||'null');}catch(e){return null;}}
+function planillaGuardarEstado(st){PLA.estado=st;
+  try{localStorage.setItem(LS+'-planilla-estado',JSON.stringify(st));}catch(e){}}
+// una fila por cuota con saldo: [vence, cliente, monto pendiente, cuota, de quién, es mío, id préstamo]
+function planillaFilas(){
+  const purg=new Set((S.settings&&S.settings.purgados)||[]), filas=[];
+  (S.loans||[]).forEach(l=>{
+    if(l.deleted||purg.has(l.id)||l.status!=='activo')return;
+    const cl=client(l.clientId); if(!cl||cl.deleted||purg.has(cl.id))return;
+    const mio=!l.gestorId, quien=mio?'Mío':(socioNombre(l.gestorId)||l.gestorNombre||'Socio');
+    (l.cuotas||[]).forEach(c=>{
+      const rest=cRestante(c); if(!(rest>0)||!c.vence)return;
+      filas.push([c.vence,cl.nombre||'',Math.round(rest),etiquetaCuota(l,c),quien,mio?'SI':'NO',l.id]);
+    });
+  });
+  filas.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:String(a[1]).localeCompare(String(b[1])));
+  return filas;
+}
+function planillaProgramar(){
+  try{ // nunca puede frenar un guardado
+    if(!planillaUrl()||esSocio())return; // la copia la hace solo el dueño
+    clearTimeout(PLA.timer); PLA.timer=setTimeout(()=>{planillaEnviar().catch(()=>{});},5000);
+  }catch(e){}
+}
+async function planillaEnviar(){
+  const url=planillaUrl(); if(!url||esSocio())return null;
+  if(PLA.enviando){PLA.pendiente=true;return null;} // al terminar, sale otra con lo último
+  PLA.enviando=true;
+  let st;
+  try{
+    const filas=planillaFilas(), ahora=new Date();
+    const cuerpo=JSON.stringify({v:1,app:APP_VER,hoy:todayStr(),
+      actualizado:ymd(ahora)+' '+ahora.toTimeString().slice(0,5),filas});
+    // texto plano: así el navegador no hace la consulta previa que Apps Script no contesta
+    try{
+      const r=await fetch(url,{method:'POST',body:cuerpo,headers:{'Content-Type':'text/plain;charset=utf-8'}});
+      let j=null; try{j=await r.json();}catch(e){}
+      if(j&&j.ok)st={t:Date.now(),ok:true,n:filas.length,msg:'Copiadas '+filas.length+' cuotas'};
+      else st={t:Date.now(),ok:false,msg:(j&&j.error)?'La planilla respondió: '+j.error
+        :'La planilla no respondió bien ('+r.status+'). Revisá que la dirección sea la de la implementación (termina en /exec).'};
+    }catch(e){
+      // si el navegador no deja leer la respuesta, se manda igual "a ciegas"
+      await fetch(url,{method:'POST',mode:'no-cors',body:cuerpo,headers:{'Content-Type':'text/plain;charset=utf-8'}});
+      st={t:Date.now(),ok:true,n:filas.length,sinConfirmar:true,msg:'Enviadas '+filas.length+' cuotas (sin confirmación)'};
+    }
+  }catch(e){st={t:Date.now(),ok:false,msg:'Sin conexión con la planilla: '+(e&&e.message||e)};}
+  finally{PLA.enviando=false;}
+  planillaGuardarEstado(st);
+  if(PLA.pendiente){PLA.pendiente=false;planillaProgramar();}
+  return st;
+}
 
 /* ----- IndexedDB para documentos ----- */
 let _idb=null;
@@ -3088,6 +3152,26 @@ service cloud.firestore {
     </div>
   </div>
 
+  <h2>📊 Planilla de cobros (aviso diario)</h2>
+  <div class="list" style="padding:4px 14px 16px">
+    ${(()=>{const pu=planillaUrl(),pe=planillaEstado();
+      const cuando=pe&&pe.t?new Date(pe.t).toLocaleString('es-AR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
+      return `<div class="hint" style="margin-top:10px">Estado: <b id="pla-estado">${!pu?'⚪ No configurada'
+        :!pe?'⏳ Configurada, todavía no se copió nada'
+        :pe.ok?`✅ ${esc(pe.msg)} · ${cuando}`:`⚠️ ${esc(pe.msg)} · ${cuando}`}</b><br>
+      Cada vez que guardás algo, la app copia las cuotas pendientes a una planilla de Google tuya, para el aviso diario de cobros. Solo copia: tus datos siguen igual. Si la copia falla, el guardado no se frena y se reintenta en el próximo.</div>`;})()}
+    <details>
+      <summary>📖 Cómo activarla</summary>
+      <div class="hint">Los pasos están en el repositorio, en <b>planilla/LEEME.md</b>. En resumen: creás la planilla, pegás el script, lo implementás como aplicación web y pegás acá la dirección que termina en <code>/exec</code>. Se configura en un solo dispositivo (el que más uses).</div>
+    </details>
+    <label>Dirección del script (termina en /exec)</label>
+    <input id="pla-url" value="${esc(planillaUrl())}" placeholder="https://script.google.com/macros/s/…/exec" inputmode="url" autocomplete="off">
+    <div class="btnrow">
+      <button class="btn blue" id="pla-guardar">💾 Guardar y probar</button>
+      ${planillaUrl()?'<button class="btn red" id="pla-off">Quitar</button>':''}
+    </div>
+  </div>
+
   <h2>🔐 Seguridad</h2>
   <div class="list" style="padding:4px 14px 16px">
     <div class="hint" style="margin-top:10px">Usuario actual: <b>${esc((getAuth()||{}).user||'—')}</b>. La app pide login al abrirse y se bloquea sola si queda más de 5 minutos en segundo plano.</div>
@@ -4724,6 +4808,20 @@ function bindView(){
       localStorage.setItem(LS+'-fb',JSON.stringify({config:cfg,code}));
       fbConnect();alert('Conectando… El estado se actualiza arriba a la derecha.');render();};
     const off=$('#fb-off');if(off)off.onclick=()=>{if(confirm('¿Desconectar la sincronización en este dispositivo? Los datos locales no se borran.')){fbDisconnect();render();}};
+    {const pg=$('#pla-guardar');if(pg)pg.onclick=async()=>{
+      const u=$('#pla-url').value.trim();
+      if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u))
+        return alert('La dirección no parece la de un Apps Script publicado. Tiene que ser como\nhttps://script.google.com/macros/s/…/exec');
+      try{localStorage.setItem(LS+'-planilla',u);}catch(e){return alert('No se pudo guardar en este dispositivo.');}
+      pg.disabled=true;pg.textContent='⏳ Probando…';
+      const st=await planillaEnviar().catch(e=>({ok:false,msg:String(e)}));
+      alert(st&&st.ok?`Listo ✅\n${st.msg}. Abrí la planilla para verlas.${st.sinConfirmar?'\n(El navegador no dejó leer la respuesta: fijate en la planilla que hayan llegado.)':''}`
+        :'No se pudo copiar ⚠️\n'+((st&&st.msg)||'Probá de nuevo en un rato.'));
+      render();};}
+    {const po=$('#pla-off');if(po)po.onclick=()=>{
+      if(!confirm('¿Dejar de copiar las cuotas a la planilla en este dispositivo? La planilla no se borra.'))return;
+      try{localStorage.removeItem(LS+'-planilla');localStorage.removeItem(LS+'-planilla-estado');}catch(e){}
+      PLA.estado=null;render();};}
     $('#sec-change').onclick=formCambiarClave;
     $('#sec-lock').onclick=showLock;
     $('#bk-export').onclick=exportar;
@@ -4748,6 +4846,7 @@ else showLock();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 {const ub=$('#upd-ya');if(ub)ub.onclick=actualizarApp;}
 setTimeout(()=>chequearVersion(true),4000);                 // al abrir
+setTimeout(planillaProgramar,15000);                         // al abrir, con los datos ya sincronizados
 setInterval(()=>chequearVersion(),30*60000);                // cada media hora
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)chequearVersion();});
 window.addEventListener('online',()=>chequearVersion(true));
